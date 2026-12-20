@@ -182,17 +182,7 @@ public partial class XUnitLogger : ILogger
 
         int capacity = MessageOverhead + Name.Length + (message?.Length ?? 0) + (exceptionString?.Length ?? 0);
 
-        StringBuilder logBuilder;
-
-        if (capacity > MaximumBuilderCapacity / 2)
-        {
-            logBuilder = new(capacity);
-        }
-        else
-        {
-            logBuilder = _logBuilder ?? new(InitialBuilderCapacity);
-            _logBuilder = null;
-        }
+        StringBuilder logBuilder = RentBuilder(capacity);
 
         // Format the message so it renders like this:
         // [{timestamp}] {logLevelString}{message}
@@ -248,11 +238,7 @@ public partial class XUnitLogger : ILogger
             // but before the ITestOutputHelper is detached, e.g. "There is no currently active test."
         }
 
-        if (logBuilder.Capacity <= MaximumBuilderCapacity)
-        {
-            logBuilder.Clear();
-            _logBuilder = logBuilder;
-        }
+        ReturnBuilder(logBuilder);
     }
 
     /// <summary>
@@ -274,6 +260,46 @@ public partial class XUnitLogger : ILogger
             LogLevel.Warning => "warn",
             _ => throw new ArgumentOutOfRangeException(nameof(logLevel)),
         };
+    }
+
+    /// <summary>
+    /// Gets a builder to use to generate a log message of approximately the specified length.
+    /// </summary>
+    /// <param name="capacity">The estimated length of the log message.</param>
+    /// <returns>
+    /// The <see cref="StringBuilder"/> to use to generate the log message.
+    /// </returns>
+    private static StringBuilder RentBuilder(int capacity)
+    {
+        StringBuilder? builder = _logBuilder;
+
+        if (builder is null)
+        {
+            return new(Math.Max(capacity, InitialBuilderCapacity));
+        }
+
+        // The estimate does not include any scopes or the padding for multi-line messages,
+        // so only grow the cached builder if there is headroom before its maximum capacity.
+        if (capacity > builder.Capacity && capacity > MaximumBuilderCapacity / 2)
+        {
+            return new(capacity);
+        }
+
+        _logBuilder = null;
+        return builder;
+    }
+
+    /// <summary>
+    /// Caches the specified builder for reuse by the current thread if it has not grown too large.
+    /// </summary>
+    /// <param name="builder">The <see cref="StringBuilder"/> to cache.</param>
+    private static void ReturnBuilder(StringBuilder builder)
+    {
+        if (builder.Capacity <= MaximumBuilderCapacity)
+        {
+            builder.Clear();
+            _logBuilder = builder;
+        }
     }
 
     /// <summary>
@@ -366,7 +392,7 @@ public partial class XUnitLogger : ILogger
         }
         else
         {
-            AppendScopePadding(builder, depth).Append(scope.ToString()).AppendLine();
+            AppendScopePadding(builder, depth).Append(scope).AppendLine();
         }
 
         static StringBuilder AppendScopePadding(StringBuilder builder, int depth)

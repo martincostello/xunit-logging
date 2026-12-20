@@ -416,6 +416,48 @@ public static class XUnitLoggerTests
     }
 
     [Fact]
+    public static void XUnitLogger_Log_Logs_Messages_Of_Different_Lengths()
+    {
+        // Arrange
+        var outputHelper = Substitute.For<ITestOutputHelper>();
+        string name = "MyName";
+
+        var options = new XUnitLoggerOptions()
+        {
+            Filter = FilterTrue,
+        };
+
+        var logger = new XUnitLogger(name, outputHelper, options)
+        {
+            Clock = StaticClock,
+        };
+
+        var actual = new List<string>();
+        outputHelper.When((p) => p.WriteLine(Arg.Any<string>())).Do((p) => actual.Add(p.Arg<string>()));
+
+        int[] lengths = [16, 1400, 1400, 600, 4096, 16, 1400, 2000, 1400, 600];
+
+        // Act
+        foreach (int length in lengths)
+        {
+            logger.Log(LogLevel.Information, 0, new string('a', length), null, static (state, _) => state);
+        }
+
+        // Assert
+        actual.Count.ShouldBe(lengths.Length);
+
+        for (int i = 0; i < lengths.Length; i++)
+        {
+            string expected = string.Join(
+                Environment.NewLine,
+                "[2018-08-19 16:12:16Z] info: MyName[0]",
+                "      " + new string('a', lengths[i]));
+
+            actual[i].ShouldBe(expected);
+        }
+    }
+
+    [Fact]
     public static void XUnitLogger_Log_Logs_Message_If_Scopes_Included_But_There_Are_No_Scopes()
     {
         // Arrange
