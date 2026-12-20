@@ -33,6 +33,11 @@ public partial class XUnitLoggerProvider : ILoggerProvider
     /// <inheritdoc />
     public virtual ILogger CreateLogger(string categoryName)
     {
+        if (_loggers.TryGetValue(categoryName, out var logger))
+        {
+            return logger;
+        }
+
         return _loggers.GetOrAdd(categoryName, (name) =>
             _outputHelperAccessor is not null
                 ? new(name, _outputHelperAccessor, _options)

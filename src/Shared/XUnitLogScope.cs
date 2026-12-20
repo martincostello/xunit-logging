@@ -56,7 +56,7 @@ internal sealed class XUnitLogScope(object state)
             Parent = temp,
         };
 
-        return new DisposableScope();
+        return DisposableScope.Instance;
     }
 
     /// <summary>
@@ -64,6 +64,11 @@ internal sealed class XUnitLogScope(object state)
     /// </summary>
     private sealed class DisposableScope : IDisposable
     {
+        /// <summary>
+        /// The singleton instance of <see cref="DisposableScope"/>. This field is read-only.
+        /// </summary>
+        internal static readonly DisposableScope Instance = new();
+
         /// <inheritdoc />
         public void Dispose()
         {
