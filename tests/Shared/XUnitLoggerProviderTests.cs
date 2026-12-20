@@ -69,4 +69,31 @@ public static class XUnitLoggerProviderTests
         xunit.MessageSinkMessageFactory.ShouldBeSameAs(options.MessageSinkMessageFactory);
         xunit.IncludeScopes.ShouldBeFalse();
     }
+
+    [Theory]
+    [InlineData(Constructor.ITestOutputHelper)]
+    [InlineData(Constructor.IMessageSink)]
+    public static void XUnitLoggerProvider_Creates_One_Logger_For_Each_Category(Constructor constructor)
+    {
+        // Arrange
+        var testOutputHelper = Substitute.For<ITestOutputHelper>();
+        var messageSink = Substitute.For<IMessageSink>();
+        var options = new XUnitLoggerOptions();
+
+        using var target = constructor switch
+        {
+            Constructor.ITestOutputHelper => new XUnitLoggerProvider(testOutputHelper, options),
+            Constructor.IMessageSink => new XUnitLoggerProvider(messageSink, options),
+            _ => throw new ArgumentOutOfRangeException(nameof(constructor), constructor, null),
+        };
+
+        // Act
+        ILogger first = target.CreateLogger("MyLogger");
+        ILogger second = target.CreateLogger("MyLogger");
+        ILogger other = target.CreateLogger("MyOtherLogger");
+
+        // Assert
+        second.ShouldBeSameAs(first);
+        other.ShouldNotBeSameAs(first);
+    }
 }

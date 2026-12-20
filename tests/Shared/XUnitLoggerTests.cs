@@ -416,6 +416,48 @@ public static class XUnitLoggerTests
     }
 
     [Fact]
+    public static void XUnitLogger_Log_Logs_Messages_Of_Different_Lengths()
+    {
+        // Arrange
+        var outputHelper = Substitute.For<ITestOutputHelper>();
+        string name = "MyName";
+
+        var options = new XUnitLoggerOptions()
+        {
+            Filter = FilterTrue,
+        };
+
+        var logger = new XUnitLogger(name, outputHelper, options)
+        {
+            Clock = StaticClock,
+        };
+
+        var actual = new List<string>();
+        outputHelper.When((p) => p.WriteLine(Arg.Any<string>())).Do((p) => actual.Add(p.Arg<string>()));
+
+        int[] lengths = [16, 1400, 1400, 600, 4096, 16, 1400, 2000, 1400, 600];
+
+        // Act
+        foreach (int length in lengths)
+        {
+            logger.Log(LogLevel.Information, 0, new string('a', length), null, static (state, _) => state);
+        }
+
+        // Assert
+        actual.Count.ShouldBe(lengths.Length);
+
+        for (int i = 0; i < lengths.Length; i++)
+        {
+            string expected = string.Join(
+                Environment.NewLine,
+                "[2018-08-19 16:12:16Z] info: MyName[0]",
+                "      " + new string('a', lengths[i]));
+
+            actual[i].ShouldBe(expected);
+        }
+    }
+
+    [Fact]
     public static void XUnitLogger_Log_Logs_Message_If_Scopes_Included_But_There_Are_No_Scopes()
     {
         // Arrange
@@ -654,6 +696,164 @@ public static class XUnitLoggerTests
         {
             logger.Log<string?>(LogLevel.Information, 0, null, null, Formatter);
         }
+
+        // Assert
+        outputHelper.Received(1).WriteLine(expected);
+    }
+
+    [Fact]
+    public static void XUnitLogger_Log_Logs_Message_If_Scopes_Included_And_There_Is_Scope_Of_Dictionary()
+    {
+        // Arrange
+        var outputHelper = Substitute.For<ITestOutputHelper>();
+        string name = "MyName";
+
+        var options = new XUnitLoggerOptions()
+        {
+            Filter = FilterTrue,
+            IncludeScopes = true,
+        };
+
+        var logger = new XUnitLogger(name, outputHelper, options)
+        {
+            Clock = StaticClock,
+        };
+
+        string expected = string.Join(
+            Environment.NewLine,
+            "[2018-08-19 16:12:16Z] info: MyName[0]",
+            "      => ScopeKey: 42",
+            "      Message|False|False");
+
+        // Act
+        using (logger.BeginScope(new Dictionary<string, object>() { ["ScopeKey"] = 42 }))
+        {
+            logger.Log<string?>(LogLevel.Information, 0, null, null, Formatter);
+        }
+
+        // Assert
+        outputHelper.Received(1).WriteLine(expected);
+    }
+
+    [Fact]
+    public static void XUnitLogger_Log_Logs_Messages_If_Scopes_Included_And_Scopes_Change()
+    {
+        // Arrange
+        var outputHelper = Substitute.For<ITestOutputHelper>();
+        string name = "MyName";
+
+        var options = new XUnitLoggerOptions()
+        {
+            Filter = FilterTrue,
+            IncludeScopes = true,
+        };
+
+        var logger = new XUnitLogger(name, outputHelper, options)
+        {
+            Clock = StaticClock,
+        };
+
+        string expectedOuter = string.Join(
+            Environment.NewLine,
+            "[2018-08-19 16:12:16Z] info: MyName[0]",
+            "      => Outer",
+            "      Message|False|False");
+
+        string expectedInner = string.Join(
+            Environment.NewLine,
+            "[2018-08-19 16:12:16Z] info: MyName[0]",
+            "      => Outer",
+            "        => Inner",
+            "      Message|False|False");
+
+        string expectedNone = string.Join(
+            Environment.NewLine,
+            "[2018-08-19 16:12:16Z] info: MyName[0]",
+            "      Message|False|False");
+
+        // Act
+        using (logger.BeginScope("Outer"))
+        {
+            using (logger.BeginScope("Inner"))
+            {
+                logger.Log<string?>(LogLevel.Information, 0, null, null, Formatter);
+            }
+
+            logger.Log<string?>(LogLevel.Information, 0, null, null, Formatter);
+        }
+
+        logger.Log<string?>(LogLevel.Information, 0, null, null, Formatter);
+
+        // Assert
+        Received.InOrder(() =>
+        {
+            outputHelper.WriteLine(expectedInner);
+            outputHelper.WriteLine(expectedOuter);
+            outputHelper.WriteLine(expectedNone);
+        });
+    }
+
+    [Fact]
+    public static void XUnitLogger_Log_Logs_Multiline_Messages()
+    {
+        // Arrange
+        var outputHelper = Substitute.For<ITestOutputHelper>();
+        string name = "MyName";
+
+        var options = new XUnitLoggerOptions()
+        {
+            Filter = FilterTrue,
+        };
+
+        var logger = new XUnitLogger(name, outputHelper, options)
+        {
+            Clock = StaticClock,
+        };
+
+        string message = string.Join(Environment.NewLine, "One", "Two", string.Empty, "Four", string.Empty);
+
+        string expected = string.Join(
+            Environment.NewLine,
+            "[2018-08-19 16:12:16Z] info: MyName[0]",
+            "      One",
+            "      Two",
+            "      ",
+            "      Four",
+            "      ");
+
+        // Act
+        logger.Log(LogLevel.Information, 0, message, null, static (state, _) => state);
+
+        // Assert
+        outputHelper.Received(1).WriteLine(expected);
+    }
+
+    [Fact]
+    public static void XUnitLogger_Log_Logs_Message_With_Long_Timestamp_Format()
+    {
+        // Arrange
+        var outputHelper = Substitute.For<ITestOutputHelper>();
+        string name = "MyName";
+        string literal = new('x', 128);
+
+        var options = new XUnitLoggerOptions()
+        {
+            Filter = FilterTrue,
+            TimestampFormat = $"'{literal}' yyyy-MM-dd",
+        };
+
+        var logger = new XUnitLogger(name, outputHelper, options)
+        {
+            Clock = StaticClock,
+        };
+
+        string expected = string.Join(
+            Environment.NewLine,
+            $"[{literal} 2018-08-19] info: MyName[0]",
+            "      Message|False|False");
+
+        // Act
+        logger.Log<string?>(LogLevel.Information, 0, null, null, Formatter);
 
         // Assert
         outputHelper.Received(1).WriteLine(expected);

@@ -19,6 +19,21 @@ public partial class XUnitLogger : ILogger
     private const string LogLevelPadding = ": ";
 
     /// <summary>
+    /// The initial capacity of the builder cached for each thread to generate log messages.
+    /// </summary>
+    private const int InitialBuilderCapacity = 256;
+
+    /// <summary>
+    /// The maximum capacity of the builder cached for each thread to generate log messages.
+    /// </summary>
+    private const int MaximumBuilderCapacity = 2048;
+
+    /// <summary>
+    /// The approximate length of the timestamp, log level, event Id and new lines of a log message.
+    /// </summary>
+    private const int MessageOverhead = 64;
+
+    /// <summary>
     /// The padding to use for messages. This field is read-only.
     /// </summary>
     private static readonly string MessagePadding = new(' ', GetLogLevelString(LogLevel.Debug).Length + LogLevelPadding.Length);
@@ -33,6 +48,12 @@ public partial class XUnitLogger : ILogger
     /// </summary>
     [ThreadStatic]
     private static StringBuilder? _logBuilder;
+
+    /// <summary>
+    /// The current list to use to enumerate the log scopes.
+    /// </summary>
+    [ThreadStatic]
+    private static List<XUnitLogScope>? _scopes;
 
     /// <summary>
     /// The format string used to format the timestamp in log messages.
@@ -156,13 +177,19 @@ public partial class XUnitLogger : ILogger
             return;
         }
 
-        StringBuilder? logBuilder = _logBuilder;
-        _logBuilder = null;
-
-        logBuilder ??= new StringBuilder();
-
         string logLevelString = GetLogLevelString(logLevel);
+        string? exceptionString = exception?.ToString();
 
+        int capacity = MessageOverhead + Name.Length + (message?.Length ?? 0) + (exceptionString?.Length ?? 0);
+
+        StringBuilder logBuilder = RentBuilder(capacity);
+
+        // Format the message so it renders like this:
+        // [{timestamp}] {logLevelString}{message}
+        logBuilder.Append('[');
+        AppendTimestamp(logBuilder);
+        logBuilder.Append("] ");
+        logBuilder.Append(logLevelString);
         logBuilder.Append(LogLevelPadding);
         logBuilder.Append(Name);
         logBuilder.Append('[');
@@ -172,7 +199,7 @@ public partial class XUnitLogger : ILogger
 
         if (IncludeScopes)
         {
-            GetScopeInformation(logBuilder);
+            AppendScopeInformation(logBuilder);
         }
 
         bool hasMessage = !string.IsNullOrEmpty(message);
@@ -180,10 +207,7 @@ public partial class XUnitLogger : ILogger
         if (hasMessage)
         {
             logBuilder.Append(MessagePadding);
-
-            int length = logBuilder.Length;
-            logBuilder.Append(message);
-            logBuilder.Replace(Environment.NewLine, NewLineWithMessagePadding, length, message!.Length);
+            AppendMessage(logBuilder, message!);
         }
 
         if (exception != null)
@@ -193,15 +217,8 @@ public partial class XUnitLogger : ILogger
                 logBuilder.AppendLine();
             }
 
-            logBuilder.Append(exception);
+            logBuilder.Append(exceptionString);
         }
-
-        // Prefix the formatted message so it renders like this:
-        // [{timestamp}] {logLevelString}{message}
-        logBuilder.Insert(0, logLevelString);
-        logBuilder.Insert(0, "] ");
-        logBuilder.Insert(0, Clock().ToString(_timestampFormat, CultureInfo.CurrentCulture));
-        logBuilder.Insert(0, '[');
 
         string line = logBuilder.ToString();
 
@@ -221,14 +238,7 @@ public partial class XUnitLogger : ILogger
             // but before the ITestOutputHelper is detached, e.g. "There is no currently active test."
         }
 
-        logBuilder.Clear();
-
-        if (logBuilder.Capacity > 1024)
-        {
-            logBuilder.Capacity = 1024;
-        }
-
-        _logBuilder = logBuilder;
+        ReturnBuilder(logBuilder);
     }
 
     /// <summary>
@@ -253,63 +263,173 @@ public partial class XUnitLogger : ILogger
     }
 
     /// <summary>
-    /// Gets the scope information for the current operation.
+    /// Gets a builder to use to generate a log message of approximately the specified length.
     /// </summary>
-    /// <param name="builder">The <see cref="StringBuilder"/> to write the scope to.</param>
-    private static void GetScopeInformation(StringBuilder builder)
+    /// <param name="capacity">The estimated length of the log message.</param>
+    /// <returns>
+    /// The <see cref="StringBuilder"/> to use to generate the log message.
+    /// </returns>
+    private static StringBuilder RentBuilder(int capacity)
     {
-        var current = XUnitLogScope.Current;
+        StringBuilder? builder = _logBuilder;
 
-        var stack = new Stack<XUnitLogScope>();
-        while (current != null)
+        if (builder is null)
         {
-            stack.Push(current);
-            current = current.Parent;
+            return new(Math.Max(capacity, InitialBuilderCapacity));
         }
 
-        var depth = 0;
-        static string DepthPadding(int depth) => new(' ', depth * 2);
-
-        while (stack.Count > 0)
+        // The estimate does not include any scopes or the padding for multi-line messages,
+        // so only grow the cached builder if there is headroom before its maximum capacity.
+        if (capacity > builder.Capacity && capacity > MaximumBuilderCapacity / 2)
         {
-            var elem = stack.Pop();
-            foreach (var property in StringifyScope(elem))
-            {
-                builder.Append(MessagePadding)
-                       .Append(DepthPadding(depth))
-                       .Append("=> ")
-                       .Append(property)
-                       .AppendLine();
-            }
+            return new(capacity);
+        }
 
-            depth++;
+        _logBuilder = null;
+        return builder;
+    }
+
+    /// <summary>
+    /// Caches the specified builder for reuse by the current thread if it has not grown too large.
+    /// </summary>
+    /// <param name="builder">The <see cref="StringBuilder"/> to cache.</param>
+    private static void ReturnBuilder(StringBuilder builder)
+    {
+        if (builder.Capacity <= MaximumBuilderCapacity)
+        {
+            builder.Clear();
+            _logBuilder = builder;
         }
     }
 
     /// <summary>
-    /// Returns one or more stringified properties from the log scope.
+    /// Appends the message to the builder, indenting any new lines with the message padding.
     /// </summary>
-    /// <param name="scope">The <see cref="XUnitLogScope"/> to stringify.</param>
-    /// <returns>An enumeration of scope properties from the current scope.</returns>
-    private static IEnumerable<string?> StringifyScope(XUnitLogScope scope)
+    /// <param name="builder">The <see cref="StringBuilder"/> to write the message to.</param>
+    /// <param name="message">The message to append.</param>
+    private static void AppendMessage(StringBuilder builder, string message)
     {
-        if (scope.State is IEnumerable<KeyValuePair<string, object>> pairs)
+        string newLine = Environment.NewLine;
+        int start = 0;
+        int index;
+
+        while ((index = message.IndexOf(newLine, start, StringComparison.Ordinal)) >= 0)
+        {
+            builder.Append(message, start, index - start)
+                   .Append(NewLineWithMessagePadding);
+
+            start = index + newLine.Length;
+        }
+
+        builder.Append(message, start, message.Length - start);
+    }
+
+    /// <summary>
+    /// Appends the scope information for the current operation.
+    /// </summary>
+    /// <param name="builder">The <see cref="StringBuilder"/> to write the scope to.</param>
+    private static void AppendScopeInformation(StringBuilder builder)
+    {
+        var current = XUnitLogScope.Current;
+
+        if (current is null)
+        {
+            return;
+        }
+
+        List<XUnitLogScope>? scopes = _scopes;
+        _scopes = null;
+
+        scopes ??= [];
+
+        do
+        {
+            scopes.Add(current);
+            current = current.Parent;
+        }
+        while (current != null);
+
+        int depth = 0;
+
+        for (int i = scopes.Count - 1; i >= 0; i--)
+        {
+            AppendScope(builder, scopes[i], depth++);
+        }
+
+        scopes.Clear();
+        _scopes = scopes;
+    }
+
+    /// <summary>
+    /// Appends one or more stringified properties from the log scope.
+    /// </summary>
+    /// <param name="builder">The <see cref="StringBuilder"/> to write the scope to.</param>
+    /// <param name="scope">The <see cref="XUnitLogScope"/> to stringify.</param>
+    /// <param name="depth">The depth of the scope.</param>
+    private static void AppendScope(StringBuilder builder, XUnitLogScope scope, int depth)
+    {
+        if (scope.State is IReadOnlyList<KeyValuePair<string, object>> list)
+        {
+            for (int i = 0; i < list.Count; i++)
+            {
+                var pair = list[i];
+                AppendPair(builder, depth, pair);
+            }
+        }
+        else if (scope.State is IEnumerable<KeyValuePair<string, object>> pairs)
         {
             foreach (var pair in pairs)
             {
-                yield return $"{pair.Key}: {pair.Value}";
+                AppendPair(builder, depth, pair);
             }
         }
         else if (scope.State is IEnumerable<string> entries)
         {
             foreach (var entry in entries)
             {
-                yield return entry;
+                AppendScopePadding(builder, depth).Append(entry).AppendLine();
             }
         }
         else
         {
-            yield return scope.ToString();
+            AppendScopePadding(builder, depth).Append(scope).AppendLine();
         }
+
+        static StringBuilder AppendScopePadding(StringBuilder builder, int depth)
+            => builder.Append(MessagePadding).Append(' ', depth * 2).Append("=> ");
+
+        static void AppendPair(StringBuilder builder, int depth, KeyValuePair<string, object> pair)
+        {
+            AppendScopePadding(builder, depth);
+
+#if NET8_0_OR_GREATER
+            builder.Append(CultureInfo.CurrentCulture, $"{pair.Key}: {pair.Value}");
+#else
+            builder.AppendFormat(CultureInfo.CurrentCulture, "{0}: {1}", pair.Key, pair.Value);
+#endif
+
+            builder.AppendLine();
+        }
+    }
+
+    /// <summary>
+    /// Appends the current timestamp to the builder.
+    /// </summary>
+    /// <param name="builder">The <see cref="StringBuilder"/> to write the timestamp to.</param>
+    private void AppendTimestamp(StringBuilder builder)
+    {
+        DateTimeOffset timestamp = Clock();
+
+#if NET8_0_OR_GREATER
+        Span<char> buffer = stackalloc char[64];
+
+        if (timestamp.TryFormat(buffer, out int written, _timestampFormat, CultureInfo.CurrentCulture))
+        {
+            builder.Append(buffer[..written]);
+            return;
+        }
+#endif
+
+        builder.Append(timestamp.ToString(_timestampFormat, CultureInfo.CurrentCulture));
     }
 }
