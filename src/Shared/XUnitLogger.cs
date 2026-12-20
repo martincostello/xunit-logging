@@ -379,7 +379,7 @@ public partial class XUnitLogger : ILogger
 #if NET8_0_OR_GREATER
             builder.Append(CultureInfo.CurrentCulture, $"{pair.Key}: {pair.Value}");
 #else
-            builder.Append($"{pair.Key}: {pair.Value}");
+            builder.AppendFormat(CultureInfo.CurrentCulture, "{0}: {1}", pair.Key, pair.Value);
 #endif
 
             builder.AppendLine();
